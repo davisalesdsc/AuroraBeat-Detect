@@ -3,6 +3,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Se preenchido (ex.: v2.1), publica o .pkg numa Release com esta tag"
+        required: false
+        default: ""
 permissions:
   contents: write
 jobs:
@@ -16,8 +21,10 @@ jobs:
         with:
           name: AuroraBeat-Detect-pkg
           path: build/*.pkg
-      - name: Publicar na Release (quando for uma tag)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publicar na Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: AuroraBeat Detect ${{ inputs.release_tag || github.ref_name }}
           files: build/*.pkg
