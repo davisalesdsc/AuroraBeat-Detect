@@ -1,0 +1,36 @@
+#!/bin/bash
+# Roda como root no fim da instalação do .pkg: coloca o script no REAPER do usuário e prepara o Python próprio.
+LOG=/tmp/aurorabeat_instalacao.log
+exec >>"$LOG" 2>&1
+echo "==== $(date) ===="
+SRC="/Library/Application Support/AuroraBeat"
+U="${BC_TEST_USER:-$(stat -f%Su /dev/console 2>/dev/null || stat -c%U /dev/console 2>/dev/null)}"
+[ -z "$U" -o "$U" = "root" ] && U="$(ls -ld /Users/* 2>/dev/null | grep -v Shared | awk 'NR==1{print $3}')"
+H="${BC_TEST_HOME:-$(eval echo "~$U")}"
+echo "usuario=$U home=$H"
+RP="$H/Library/Application Support/REAPER"
+DEST="$RP/Scripts/AuroraBeat"
+as_user() { if [ "$(id -u)" = 0 ] && [ -z "$BC_TEST_HOME" ]; then sudo -u "$U" -H "$@"; else "$@"; fi; }
+rm -rf "$RP/Scripts/BatidaCerta"   # pasta da versão antiga (nome anterior)
+mkdir -p "$DEST" || { echo "não criou $DEST"; exit 0; }
+rm -f "$DEST"/AuroraBeat_Detect*.lua
+cp -R "$SRC/motor" "$DEST/"
+cp "$SRC"/AuroraBeat_Detect_v*.lua "$DEST/"
+if [ "$(id -u)" = 0 ] && [ -z "$BC_TEST_HOME" ]; then chown -R "$U" "$RP/Scripts" 2>/dev/null; fi
+xattr -dr com.apple.quarantine "$DEST" "/Applications/AuroraBeat Detect.app" 2>/dev/null
+ls -la "$DEST"
+M="$DEST/motor"
+[ -n "$BC_SEM_PIP" ] && exit 0
+[ "$(uname -m)" = "arm64" ] && UVT="aarch64-apple-darwin" || UVT="x86_64-apple-darwin"
+as_user bash -c '
+M="$1"; UVT="$2"
+rm -rf "$M/uv" "$M/py" "$M/pyinst"; mkdir -p "$M/uv"
+curl -fsSL "https://github.com/astral-sh/uv/releases/latest/download/uv-$UVT.tar.gz" | tar -xz -C "$M/uv" --strip-components=1 || exit 0
+export UV_PYTHON_INSTALL_DIR="$M/pyinst"
+"$M/uv/uv" venv --python 3.11 "$M/py" || exit 0
+for ORT in onnxruntime "onnxruntime<1.20" "onnxruntime<1.18" "onnxruntime==1.16.3" "onnxruntime==1.15.1"; do
+  "$M/uv/uv" pip install --python "$M/py/bin/python" numpy imageio-ffmpeg certifi "$ORT"
+  "$M/py/bin/python" -s "$M/cli.py" --check >/dev/null 2>&1 && break
+done
+' _ "$M" "$UVT"
+exit 0

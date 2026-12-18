@@ -1,0 +1,53 @@
+#!/bin/bash
+# AuroraBeat: abre em JANELA PRÓPRIA (pywebview). Se não der, abre no navegador.
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
+mkdir -p "$HOME/AuroraBeat"
+LOG="$HOME/AuroraBeat/log.txt"
+URL="http://127.0.0.1:8765"
+echo "---- $(date) ----" >>"$LOG"
+
+# (o script do REAPER é instalado pelo instalador .pkg, junto com o motor próprio)
+
+# já está rodando? se for ESTA versão, só abre; se for uma versão antiga, encerra ela primeiro
+VER="3.4"
+PING="$(curl -s -m 2 "$URL/api/ping" 2>/dev/null)"
+if [ -n "$PING" ]; then
+  if echo "$PING" | grep -q "\"version\": \"$VER\""; then open "$URL"; exit 0; fi
+  echo "encerrando versão antiga: $PING" >>"$LOG"
+  curl -s -m 2 -X POST -H "Content-Type: application/json" -d "{}" "$URL/api/quit" >/dev/null 2>&1
+  for i in $(seq 1 40); do curl -s -m 1 "$URL/api/ping" >/dev/null 2>&1 || break; sleep 0.25; done
+fi
+
+PY="$(command -v python3 || echo /usr/bin/python3)"
+echo "python: $PY" >>"$LOG"
+if ! "$PY" -c "import numpy, imageio_ffmpeg, certifi" >>"$LOG" 2>&1; then
+  osascript -e 'display notification "Instalando componentes na primeira vez (1-3 min)..." with title "AuroraBeat"' >/dev/null 2>&1
+  "$PY" -m pip install --user -q numpy imageio-ffmpeg certifi >>"$LOG" 2>&1
+fi
+# rede neural de batidas: onnxruntime (opcional; sem ele o app usa o detector clássico)
+mkdir -p "$HOME/AuroraBeat/modelos"
+if ! "$PY" -c "import onnxruntime" >>"$LOG" 2>&1 && [ ! -f "$HOME/AuroraBeat/.sem-onnx" ]; then
+  osascript -e 'display notification "Instalando a rede neural de batidas (1-3 min)..." with title "AuroraBeat"' >/dev/null 2>&1
+  "$PY" -m pip install --user -q onnxruntime >>"$LOG" 2>&1 || "$PY" -m pip install --user -q "onnxruntime<1.18" >>"$LOG" 2>&1 || touch "$HOME/AuroraBeat/.sem-onnx"
+fi
+# janela própria: tenta instalar o pywebview uma vez
+if ! "$PY" -c "import webview" >>"$LOG" 2>&1 && [ ! -f "$HOME/AuroraBeat/.sem-janela" ]; then
+  osascript -e 'display notification "Instalando a janela do app (1-3 min)..." with title "AuroraBeat"' >/dev/null 2>&1
+  "$PY" -m pip install --user -q pywebview >>"$LOG" 2>&1 || touch "$HOME/AuroraBeat/.sem-janela"
+fi
+
+cd "$RES"
+if "$PY" -c "import webview" >>"$LOG" 2>&1; then
+  exec "$PY" app.py >>"$LOG" 2>&1          # janela própria: fechar a janela encerra o app
+fi
+
+# alternativa: navegador (servidor em segundo plano, o app se fecha)
+AURORABEAT_NOBROWSER=1 nohup "$PY" server.py >>"$LOG" 2>&1 &
+disown 2>/dev/null
+for i in $(seq 1 80); do
+  if curl -s -m 1 "$URL/api/ping" >/dev/null 2>&1; then open "$URL"; exit 0; fi
+  sleep 0.5
+done
+osascript -e 'display dialog "O AuroraBeat não conseguiu iniciar. Veja ~/AuroraBeat/log.txt e me mande o conteúdo." buttons {"OK"}' >/dev/null 2>&1
+exit 1

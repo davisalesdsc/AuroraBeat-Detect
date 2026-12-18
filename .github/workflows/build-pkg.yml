@@ -1,0 +1,21 @@
+name: Gerar instalador .pkg
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+jobs:
+  pkg:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Montar o .pkg
+        run: ./scripts/build_pkg.sh build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AuroraBeat-Detect-pkg
+          path: build/*.pkg
+      - name: Publicar na Release (quando for uma tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/*.pkg
