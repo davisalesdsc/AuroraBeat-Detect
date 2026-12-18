@@ -19,6 +19,24 @@ cp "$SRC"/AuroraBeat_Detect_v*.lua "$DEST/"
 if [ "$(id -u)" = 0 ] && [ -z "$BC_TEST_HOME" ]; then chown -R "$U" "$RP/Scripts" 2>/dev/null; fi
 xattr -dr com.apple.quarantine "$DEST" "/Applications/AuroraBeat Detect.app" 2>/dev/null
 ls -la "$DEST"
+
+# registra a ação na lista do REAPER (reaper-kb.ini). Só mexe se o REAPER estiver FECHADO: aberto, ele
+# sobrescreve o arquivo ao sair. Se não der, a ação se carrega uma vez em Actions > Load ReaScript.
+KB="$RP/reaper-kb.ini"
+LUAF="$(ls "$DEST"/AuroraBeat_Detect_v*.lua 2>/dev/null | sort -V | tail -1)"
+if [ -f "$KB" ] && [ -n "$LUAF" ]; then
+  if [ -z "$BC_TEST_HOME" ] && pgrep -x REAPER >/dev/null 2>&1; then
+    echo "REAPER aberto: ação não registrada automaticamente (carregue o script em Actions > Load ReaScript)."
+  else
+    cp "$KB" "$KB.antes-aurorabeat" 2>/dev/null
+    grep -v "AuroraBeat/AuroraBeat_Detect" "$KB" | grep -v "BatidaCerta/BatidaCerta_BPM_fixo" > "$KB.tmp" || true
+    ID="RS$(printf 'AuroraBeat_Detect' | shasum | cut -c1-40)"
+    printf 'SCR 4 0 %s "Custom: AuroraBeat Detect" "AuroraBeat/%s"\n' "$ID" "$(basename "$LUAF")" >> "$KB.tmp"
+    mv "$KB.tmp" "$KB"
+    [ "$(id -u)" = 0 ] && [ -z "$BC_TEST_HOME" ] && chown "$U" "$KB" 2>/dev/null
+    echo "ação registrada em $KB"
+  fi
+fi
 M="$DEST/motor"
 [ -n "$BC_SEM_PIP" ] && exit 0
 [ "$(uname -m)" = "arm64" ] && UVT="aarch64-apple-darwin" || UVT="x86_64-apple-darwin"

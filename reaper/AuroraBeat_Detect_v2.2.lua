@@ -1,5 +1,5 @@
 -- @description AuroraBeat - BPM fixo: deixa a música selecionada num BPM único (stretch markers) e põe as seções no projeto
--- @version 2.1
+-- @version 2.2
 -- @about
 --   Selecione UM item de áudio e rode a ação. O AuroraBeat (aberto ao menos uma vez no computador)
 --   mede as batidas com a rede neural, o projeto passa a ter o BPM fixo escolhido e o áudio é
@@ -10,7 +10,7 @@ local r = reaper
 local floor, max, min, abs = math.floor, math.max, math.min, math.abs
 local script_dir = debug.getinfo(1, "S").source:match("^@(.*[/\\])") or ""
 local EXT = "AuroraBeat"
-local VERSAO = "2.1"
+local VERSAO = "2.2"
 local M = {}   -- funções puras (testáveis fora do REAPER)
 
 ---------------------------------------------------------------------------
