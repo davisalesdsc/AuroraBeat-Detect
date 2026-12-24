@@ -1,5 +1,5 @@
 -- @description AuroraBeat - BPM fixo: deixa a música selecionada num BPM único (stretch markers) e põe as seções no projeto
--- @version 2.2
+-- @version 2.3
 -- @about
 --   Selecione UM item de áudio e rode a ação. O AuroraBeat (aberto ao menos uma vez no computador)
 --   mede as batidas com a rede neural, o projeto passa a ter o BPM fixo escolhido e o áudio é
@@ -10,7 +10,7 @@ local r = reaper
 local floor, max, min, abs = math.floor, math.max, math.min, math.abs
 local script_dir = debug.getinfo(1, "S").source:match("^@(.*[/\\])") or ""
 local EXT = "AuroraBeat"
-local VERSAO = "2.2"
+local VERSAO = "2.3"
 local M = {}   -- funções puras (testáveis fora do REAPER)
 
 ---------------------------------------------------------------------------
@@ -95,7 +95,7 @@ function M.plan_var(marks, down_t, down_n, segs, bpb, item_pos, item_len)
     end
   end
   local lastk = K[#K]
-  return { knots = K, anchor = anchor, newpos_down = pd, item_pos = new_pos, shift = shift, tempos = tempos,
+  return { knots = K, anchor = anchor, newpos_down = pd, down_pos = dpos, item_pos = new_pos, shift = shift, tempos = tempos,
            item_len = lastk.pos + (item_len - lastk.src) }
 end
 
@@ -361,25 +361,37 @@ local function apply(item, take, res, bpm, with_sections, follow, extra)
     plan = M.plan(res.marks, res.down_t, res.down_n, bpm, res.bpb, pos, len)
   end
 
+  -- Modo local: o item FICA onde está e só o trecho dele mexe no mapa de tempo do projeto.
+  -- (o resto do projeto - outros andamentos, marcadores, textos - não é tocado)
+  plan.item_pos = pos
+  local down_proj = pos + (plan.down_pos or plan.newpos_down)       -- onde o "1" cai no projeto
+  local end_proj = pos + plan.item_len
+  local pn, pd_, pt = r.TimeMap_GetTimeSigAtTime(0, max(0, pos - 0.001))   -- andamento de antes da música
+
   r.Undo_BeginBlock()
   r.PreventUIRefresh(1)
   r.GetSetMediaItemInfo_String(item, "P_EXT:" .. EXT, string.format("%.9f|%.9f|%.9f", pos, len, offs), true)
 
-  -- um tempo só no projeto (o compasso começa em 0)
-  for i = r.CountTempoTimeSigMarkers(0) - 1, 0, -1 do r.DeleteTempoTimeSigMarker(0, i) end
-  if follow then
-    r.SetTempoTimeSigMarker(0, -1, 0, -1, -1, plan.tempos[1].bpm, res.bpb, 4, false)
-    for i = 2, #plan.tempos do
-      r.SetTempoTimeSigMarker(0, -1, plan.item_pos + plan.tempos[i].pos, -1, -1, plan.tempos[i].bpm, 0, 0, false)
-    end
-  else
-    r.SetTempoTimeSigMarker(0, -1, 0, -1, -1, bpm, res.bpb, 4, false)
+  -- limpa só os marcadores de tempo que caem dentro do trecho do item
+  local zone_end = pos + max(len, plan.item_len)
+  for i = r.CountTempoTimeSigMarkers(0) - 1, 0, -1 do
+    local ok, tpos = r.GetTempoTimeSigMarker(0, i)
+    if ok and tpos >= pos - 1e-6 and tpos <= zone_end + 1e-6 then r.DeleteTempoTimeSigMarker(0, i) end
   end
+  -- a grade da música começa no "1" dela (compasso novo ali)
+  local first_bpm = follow and plan.tempos[1].bpm or bpm
+  r.SetTempoTimeSigMarker(0, -1, down_proj, -1, -1, first_bpm, res.bpb, 4, false)
+  if follow then
+    for i = 2, #plan.tempos do
+      r.SetTempoTimeSigMarker(0, -1, pos + plan.tempos[i].pos, -1, -1, plan.tempos[i].bpm, 0, 0, false)
+    end
+  end
+  -- no fim da música volta o andamento que o projeto tinha antes dela
+  if pt and pt > 0 then r.SetTempoTimeSigMarker(0, -1, end_proj, -1, -1, pt, pn or 0, pd_ or 0, false) end
 
   r.DeleteTakeStretchMarkers(take, 0, r.GetTakeNumStretchMarkers(take))
   if plan.anchor then r.SetTakeStretchMarker(take, -1, 0, offs) end
   for _, k in ipairs(plan.knots) do r.SetTakeStretchMarker(take, -1, k.pos, offs + k.src) end
-  r.SetMediaItemInfo_Value(item, "D_POSITION", plan.item_pos)
   r.SetMediaItemInfo_Value(item, "D_LENGTH", plan.item_len)
 
   local nsec = 0
@@ -401,8 +413,9 @@ end
 local function make_guides(plan, res, item, py, res_dir, title, want_gps, want_click)
   local K = plan.knots
   local bpb = res.bpb or 4
-  local ip = plan.item_pos
-  local total = ip + plan.item_len
+  local base0 = plan.item_pos     -- as faixas começam onde o item começa (não no 0 do projeto)
+  local ip = 0                    -- tempos relativos ao início do item
+  local total = plan.item_len
   -- tempo de cada batida (n -> posição no projeto)
   local tb, nb = {}, {}   -- tempos e números
   local function push(t, n) tb[#tb + 1] = t; nb[#nb + 1] = n end
@@ -462,7 +475,7 @@ local function make_guides(plan, res, item, py, res_dir, title, want_gps, want_c
     local it = r.AddMediaItemToTrack(tr)
     local tk = r.AddTakeToMediaItem(it)
     r.SetMediaItemTake_Source(tk, r.PCM_Source_CreateFromFile(path))
-    r.SetMediaItemInfo_Value(it, "D_POSITION", 0)
+    r.SetMediaItemInfo_Value(it, "D_POSITION", base0)
     r.SetMediaItemInfo_Value(it, "D_LENGTH", total)
     r.GetSetMediaItemTakeInfo_String(tk, "P_NAME", name, true)
     r.UpdateItemInProject(it)
@@ -748,7 +761,7 @@ local function draw_ready(res)
 
   -- 2) BPM fixo (ou lista de andamentos)
   if ui.follow then
-    card(24, 204, BASE_W - 48, 142, "Andamentos do projeto")
+    card(24, 204, BASE_W - 48, 142, "Andamentos desta música")
     if not ui.parts then
       ui.parts, ui.segbpm = {}, {}
       local lastb
@@ -771,7 +784,7 @@ local function draw_ready(res)
     text(380, 256, "no BPM escolhido e o projeto", 11, C.dim)
     text(380, 272, "ganha um marcador de tempo.", 11, C.dim)
   else
-  card(24, 204, BASE_W - 48, 142, "BPM fixo do projeto")
+  card(24, 204, BASE_W - 48, 142, "BPM fixo desta música")
   if button("minus", 44, 230, 54, 58, "−", "ghost", 22) then commit_edit(); ui.bpm = max(30, ui.bpm - 1) end
   local fx, fw = 108, 170
   rrect(fx, 230, fw, 58, 11, 0x0b0d11); rborder(fx, 230, fw, 58, 11, ui.edit and C.amber or C.line)
