@@ -18,7 +18,7 @@ O `.pkg` instala o app em Aplicativos e o script do REAPER em
 primeira vez). Para gerar:
 
 - **No GitHub:** Actions > "Gerar instalador .pkg" > Run workflow (o arquivo sai em *Artifacts*), ou crie uma tag
-  `v2.3` e ele vai para *Releases*.
+  `v2.4` e ele vai para *Releases*.
 - **Num Mac:** `mac/Criar instalador PKG.command` (dois cliques) ou `./scripts/build_pkg.sh`.
 
 Sem assinatura da Apple, na primeira abertura: botão direito no `.pkg` > Abrir.

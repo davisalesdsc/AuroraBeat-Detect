@@ -1,5 +1,5 @@
 -- @description AuroraBeat - BPM fixo: deixa a música selecionada num BPM único (stretch markers) e põe as seções no projeto
--- @version 2.3
+-- @version 2.4
 -- @about
 --   Selecione UM item de áudio e rode a ação. O AuroraBeat (aberto ao menos uma vez no computador)
 --   mede as batidas com a rede neural, o projeto passa a ter o BPM fixo escolhido e o áudio é
@@ -10,7 +10,7 @@ local r = reaper
 local floor, max, min, abs = math.floor, math.max, math.min, math.abs
 local script_dir = debug.getinfo(1, "S").source:match("^@(.*[/\\])") or ""
 local EXT = "AuroraBeat"
-local VERSAO = "2.3"
+local VERSAO = "2.4"
 local M = {}   -- funções puras (testáveis fora do REAPER)
 
 ---------------------------------------------------------------------------
@@ -18,10 +18,10 @@ local M = {}   -- funções puras (testáveis fora do REAPER)
 ---------------------------------------------------------------------------
 -- marks = { {t=, n=}, ... } (t em segundos desde o início do item, n = número da batida)
 -- retorna { knots = { {src=, pos=}, ... }, shift, newpos_down, item_pos, tempo_len }
-function M.plan(marks, down_t, down_n, bpm, bpb, item_pos, item_len)
+function M.plan(marks, down_t, down_n, bpm, bpb, item_pos, item_len, noquant)
   local beat = 60 / bpm
   local K, shift = {}, 0
-  for i, m in ipairs(marks) do K[i] = { src = m.t, pos = down_t + (m.n - down_n) * beat } end
+  for i, m in ipairs(marks) do K[i] = { src = m.t, pos = noquant and m.t or (down_t + (m.n - down_n) * beat) } end
   -- o trecho antes da 1ª batida toca em velocidade normal: se a grade a puxou para antes
   -- do ponto de partida, empurra tudo para não cortar o começo
   if K[1].pos < K[1].src - 0.001 then
@@ -50,7 +50,7 @@ end
 -- Modo "seguir andamentos": cada trecho vai para a grade do seu próprio BPM (inteiro) e o
 -- projeto ganha um marcador de tempo em cada mudança.
 -- segs = { {t=, bpm=}, ... } (início de cada trecho no áudio)
-function M.plan_var(marks, down_t, down_n, segs, bpb, item_pos, item_len)
+function M.plan_var(marks, down_t, down_n, segs, bpb, item_pos, item_len, noquant)
   local function bpm_at(t)
     local b = segs[1].bpm
     for _, sg in ipairs(segs) do if sg.t <= t then b = sg.bpm else break end end
@@ -63,6 +63,7 @@ function M.plan_var(marks, down_t, down_n, segs, bpb, item_pos, item_len)
     local mid = (marks[i - 1].t + marks[i].t) / 2
     K[i] = { src = marks[i].t, pos = K[i - 1].pos + (marks[i].n - marks[i - 1].n) * 60 / bpm_at(mid) }
   end
+  if noquant then for i, k in ipairs(K) do k.pos = k.src end end   -- sem quantizar: batidas onde estão
   local shift = 0
   if K[1].pos < K[1].src - 0.001 then
     shift = K[1].src - K[1].pos
@@ -350,15 +351,15 @@ end
 ---------------------------------------------------------------------------
 -- Aplicar
 ---------------------------------------------------------------------------
-local function apply(item, take, res, bpm, with_sections, follow, extra)
+local function apply(item, take, res, bpm, with_sections, follow, extra, quant)
   local pos = r.GetMediaItemInfo_Value(item, "D_POSITION")
   local len = r.GetMediaItemInfo_Value(item, "D_LENGTH")
   local offs = r.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")
   local plan
   if follow then
-    plan = M.plan_var(res.marks, res.down_t, res.down_n, res.segs, res.bpb, pos, len)
+    plan = M.plan_var(res.marks, res.down_t, res.down_n, res.segs, res.bpb, pos, len, quant == false)
   else
-    plan = M.plan(res.marks, res.down_t, res.down_n, bpm, res.bpb, pos, len)
+    plan = M.plan(res.marks, res.down_t, res.down_n, bpm, res.bpb, pos, len, quant == false)
   end
 
   -- Modo local: o item FICA onde está e só o trecho dele mexe no mapa de tempo do projeto.
@@ -389,10 +390,12 @@ local function apply(item, take, res, bpm, with_sections, follow, extra)
   -- no fim da música volta o andamento que o projeto tinha antes dela
   if pt and pt > 0 then r.SetTempoTimeSigMarker(0, -1, end_proj, -1, -1, pt, pn or 0, pd_ or 0, false) end
 
-  r.DeleteTakeStretchMarkers(take, 0, r.GetTakeNumStretchMarkers(take))
-  if plan.anchor then r.SetTakeStretchMarker(take, -1, 0, offs) end
-  for _, k in ipairs(plan.knots) do r.SetTakeStretchMarker(take, -1, k.pos, offs + k.src) end
-  r.SetMediaItemInfo_Value(item, "D_LENGTH", plan.item_len)
+  if quant ~= false then
+    r.DeleteTakeStretchMarkers(take, 0, r.GetTakeNumStretchMarkers(take))
+    if plan.anchor then r.SetTakeStretchMarker(take, -1, 0, offs) end
+    for _, k in ipairs(plan.knots) do r.SetTakeStretchMarker(take, -1, k.pos, offs + k.src) end
+    r.SetMediaItemInfo_Value(item, "D_LENGTH", plan.item_len)
+  end
 
   local nsec = 0
   if with_sections then
@@ -405,7 +408,7 @@ local function apply(item, take, res, bpm, with_sections, follow, extra)
   r.PreventUIRefresh(-1)
   r.UpdateArrange()
   r.UpdateTimeline()
-  r.Undo_EndBlock(follow and "AuroraBeat: seguir andamentos" or ("AuroraBeat: BPM fixo " .. bpm), -1)
+  r.Undo_EndBlock(quant == false and "AuroraBeat: marcadores" or follow and "AuroraBeat: seguir andamentos" or ("AuroraBeat: BPM fixo " .. bpm), -1)
   return nsec, plan, extra_msg
 end
 
@@ -512,7 +515,7 @@ local function sec_color(name)
 end
 
 local ui = { oy = 0, s = 1, press = nil, prev_cap = 0, click = nil, mode = "analyze", pct = 0, label = "Iniciando...",
-             edit = nil, bpm = 120, sections_on = true, follow = false, gps = true, click = true, t0 = 0 }
+             edit = nil, bpm = 120, sections_on = true, follow = false, gps = true, click = true, quant = true, t0 = 0 }
 
 local function col(hex, a) gfx.set(((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255, a or 1) end
 local function rect(x, y, w, h, c, a) col(c, a); local s = ui.s; gfx.rect(x * s, y * s, w * s, h * s, 1) end
@@ -631,13 +634,20 @@ local function draw_analyzing(diag)
   ctext(24, 220, BASE_W - 48, fit(ui.label or "", 13, BASE_W - 90), 13, C.dim)
   local bx, by, bw, bh = 56, 266, BASE_W - 112, 14
   rrect(bx, by, bw, bh, 7, C.panel2); rborder(bx, by, bw, bh, 7, C.line)
-  local fw = max(bh, bw * (ui.pct or 0) / 100)
+  local now = r.time_precise()
+  local dt = min(0.25, now - (ui.last_t or now))
+  ui.last_t = now
+  local tgt, sh = ui.pct or 0, ui.shown or 0
+  if tgt > sh then sh = sh + (tgt - sh) * (1 - math.exp(-dt / 0.35)) end        -- alcança o valor real
+  sh = sh + (94 - sh) * (1 - math.exp(-dt / 45))                                -- e vai subindo devagar nas etapas longas
+  ui.shown = max(ui.shown or 0, min(99, sh))
+  local fw = max(bh, bw * ui.shown / 100)
   rrect(bx, by, fw, bh, 7, C.amber)
-  if (ui.pct or 0) > 4 then
+  if ui.shown > 4 then
     local sx = max(0, ((t * 0.8) % 1) * fw - 40)
     rrect(bx + sx, by, min(40, fw - sx), bh, 7, 0xffd58a, 0.35, C.amber)
   end
-  ctext(24, 294, BASE_W - 48, string.format("%d%%", ui.pct or 0), 14, C.amber, true)
+  ctext(24, 294, BASE_W - 48, string.format("%d%%", floor(ui.shown)), 14, C.amber, true)
   ctext(24, 332, BASE_W - 48, "O áudio fica no seu computador; nada é enviado.", 11, C.dim)
   if diag then
     for k, d in ipairs(diag) do text(44, 408 + (k - 1) * 14, fit(d, 10, BASE_W - 90), 10, 0x5b6478) end
@@ -731,6 +741,7 @@ end
 
 local function draw_ready(res)
   if _G.BC_FORCE_FOLLOW then ui.follow = true end
+  if _G.BC_FORCE_NOQUANT then ui.quant = false end
   if _G.BC_FORCE_SEC then ui.edit_sec = _G.BC_FORCE_SEC; _G.BC_FORCE_SEC = nil end
   ui.oy = 0
   draw_wave(res)
@@ -761,7 +772,7 @@ local function draw_ready(res)
 
   -- 2) BPM fixo (ou lista de andamentos)
   if ui.follow then
-    card(24, 204, BASE_W - 48, 142, "Andamentos desta música")
+    card(24, 204, BASE_W - 48, 142, "ANDAMENTOS DESTA MÚSICA")
     if not ui.parts then
       ui.parts, ui.segbpm = {}, {}
       local lastb
@@ -784,7 +795,7 @@ local function draw_ready(res)
     text(380, 256, "no BPM escolhido e o projeto", 11, C.dim)
     text(380, 272, "ganha um marcador de tempo.", 11, C.dim)
   else
-  card(24, 204, BASE_W - 48, 142, "BPM fixo desta música")
+  card(24, 204, BASE_W - 48, 142, "BPM FIXO DESTA MÚSICA")
   if button("minus", 44, 230, 54, 58, "−", "ghost", 22) then commit_edit(); ui.bpm = max(30, ui.bpm - 1) end
   local fx, fw = 108, 170
   rrect(fx, 230, fw, 58, 11, 0x0b0d11); rborder(fx, 230, fw, 58, 11, ui.edit and C.amber or C.line)
@@ -820,15 +831,16 @@ local function draw_ready(res)
       gfx.line((53 + d * 0.8) * ui.s, (386 + ui.oy) * ui.s, (60 + d * 0.8) * ui.s, (377 + ui.oy) * ui.s)
     end
   end
-  local lbl = ns > 0 and ("Marcar as seções (" .. ns .. ")") or "Nenhuma seção reconhecida nesta música"
+  local lbl = ns > 0 and ("Marcar as seções (" .. ns .. ")") or "Nenhuma seção reconhecida"
   text(74, 374, lbl, 13, ns > 0 and C.text or C.dim, true)
-  if ns > 0 then text(74 + tw(lbl, 13, true) + 8, 376, "clique numa seção para editar", 10, C.dim) end
   if ns > 0 and button("tog", 44, 366, 270, 32, "", "none") then ui.sections_on = not ui.sections_on end
   do
-    local gx = BASE_W - 44 - 66
-    if button("tclick", gx, 369, 66, 26, "Click", ui.click and "chip_on" or "chip", 12) then ui.click = not ui.click end
-    gx = gx - 66 - 6
-    if ns > 0 and button("tgps", gx, 369, 66, 26, "GPS", ui.gps and "chip_on" or "chip", 12) then ui.gps = not ui.gps end
+    local gx = BASE_W - 44 - 58
+    if button("tclick", gx, 369, 58, 26, "Click", ui.click and "chip_on" or "chip", 12) then ui.click = not ui.click end
+    gx = gx - 58 - 6
+    if ns > 0 and button("tgps", gx, 369, 58, 26, "GPS", ui.gps and "chip_on" or "chip", 12) then ui.gps = not ui.gps end
+    gx = gx - 92 - 6
+    if button("tquant", gx, 369, 92, 26, "Quantizar", ui.quant and "chip_on" or "chip", 12) then ui.quant = not ui.quant end
   end
   if ns > 0 then
     local cx2, cy = 44, 406
@@ -845,10 +857,12 @@ local function draw_ready(res)
     end
   end
 
+  if ns > 0 and ui.quant ~= nil then text(44, 462, "clique numa seção para trocar o nome ou remover", 10, C.dim) end
+
   -- botões
   ui.oy = 0
   if button("cancel", 24, BASE_H - 62, 130, 40, "Cancelar", "ghost") then ui.finish = "close" end
-  if button("apply", BASE_W - 24 - 250, BASE_H - 62, 250, 40, ui.follow and "Aplicar andamentos" or "Aplicar BPM fixo", "primary", 14) then
+  if button("apply", BASE_W - 24 - 250, BASE_H - 62, 250, 40, (not ui.quant) and "Aplicar sem esticar o áudio" or (ui.follow and "Aplicar andamentos" or "Aplicar BPM fixo"), "primary", 14) then
     commit_edit(); ui.finish = "apply"
   end
   ctext(0, BASE_H - 18, BASE_W, "Ctrl+Z desfaz tudo de uma vez.", 10, C.dim)
@@ -961,6 +975,7 @@ local function main()
   ui.t0 = r.time_precise()
   ui.peaks = nil
   ui.mode, ui.pct, ui.label = "analyze", 0, "Lendo o áudio do REAPER..."
+  ui.shown, ui.last_t = 0, nil
 
   -- 1) exporta o áudio do item (a janela já aparece, com a barra andando)
   local aborted = false
@@ -1051,13 +1066,14 @@ local function main()
         local wg, wc = ui.gps and #res.secs > 0, ui.click
         if wg or wc then
           ui.mode, ui.pct, ui.label = "analyze", 55, "Criando as faixas de GPS e Click..."
+          ui.shown, ui.last_t = 55, nil
           ui_frame({ sub = sub, diag = nil })
         end
         local _, _, em = apply(item, take, use, bpm, ui.sections_on and #res.secs > 0, ui.follow, function(plan)
           if not (wg or wc) then return nil end
           local err = make_guides(plan, res, item, py, res_dir, title, wg, wc)
           return err
-        end)
+        end, ui.quant)
         gfx.quit()
         if em then msg(em) end
         return
